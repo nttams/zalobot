@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import io
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
 import zalobot
-from zalobot import AsyncBot, Bot, ChatAction, RetryPolicy, Text, errors
+from zalobot import AsyncBot, Bot, ChatAction, EventName, RetryPolicy, Text, Update, errors
 from zalobot.testing import FakeZalo
 
 from .conftest import TOKEN, answering, raising, recording
@@ -26,7 +28,7 @@ DOCS_UPDATE = {
 }
 
 
-# --- all 11 methods, sync ------------------------------------------------------------------------------------
+# --- all 12 methods, sync ------------------------------------------------------------------------------------
 
 
 def test_get_me(fake: FakeZalo) -> None:
@@ -105,17 +107,136 @@ def test_send_methods(fake: FakeZalo) -> None:
         bot.send_photo("chat1", "https://example.com/a.jpg", caption="ảnh")
         bot.send_sticker("chat1", "bfe458bf64fa8da4d4eb")
         bot.send_voice("chat1", "https://example.com/v.aac")
+        sent_file = bot.send_file("chat1", "https://example.com/report.pdf", file_name="aug.pdf", caption="Báo cáo")
         assert bot.send_chat_action("chat1") is True
     assert [(r.method, r.chat_id) for r in fake.sent] == [
         ("sendMessage", "chat1"),
         ("sendPhoto", "chat1"),
         ("sendSticker", "chat1"),
         ("sendVoice", "chat1"),
+        ("sendFile", "chat1"),
         ("sendChatAction", "chat1"),
     ]
     assert fake.sent[1].fields["caption"] == "ảnh"
-    assert fake.sent[4].fields["action"] == "typing"
+    assert fake.sent[4].fields == {
+        "chat_id": "chat1",
+        "file_url": "https://example.com/report.pdf",
+        "file_name": "aug.pdf",
+        "caption": "Báo cáo",
+    }
+    assert sent_file.message_type == "CHAT_FILE"
+    assert sent_file.file_name == "aug.pdf"
+    assert sent_file.caption == "Báo cáo"
+    assert fake.sent[5].fields["action"] == "typing"
     assert fake.sent[0].message_id == sent.message_id
+
+
+def test_multipart_uploads_sync(fake: FakeZalo, tmp_path: Path) -> None:
+    img = tmp_path / "cat.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    audio = tmp_path / "note.aac"
+    audio.write_bytes(b"\xff\xf1aacdata")
+    doc = tmp_path / "monthly.pdf"
+    doc.write_bytes(b"%PDF-1.7 body")
+
+    stream = io.BytesIO(b"hello world")
+    stream.name = "notes.txt"
+
+    with fake.bot() as bot:
+        bot.send_photo("g1", img, caption="look")
+        bot.send_photo("g1", b"raw-jpg-bytes")
+        bot.send_photo("g1", ("pic.webp", io.BytesIO(b"webp-data"), "image/webp"))
+        bot.send_voice("g1", audio)
+        bot.send_voice("g1", voice=b"raw-aac")
+        bot.send_voice("g1", voice=("clip.aac", b"clip-bytes"))
+        r1 = bot.send_file("g1", doc, caption="report")
+        r2 = bot.send_file("g1", file=stream, file_name="summary.txt")
+        r3 = bot.send_file("g1", file_url="https://example.com/a.csv")
+
+    assert fake.sent[0].files["photo"] == ("cat.png", b"\x89PNG\r\n\x1a\nfake", "image/png")
+    assert fake.sent[0].fields == {"chat_id": "g1", "caption": "look"}
+    assert fake.sent[1].files["photo"] == ("photo.jpg", b"raw-jpg-bytes", "image/jpeg")
+    assert fake.sent[2].files["photo"] == ("pic.webp", b"webp-data", "image/webp")
+    assert fake.sent[3].files["voice"] == ("note.aac", b"\xff\xf1aacdata", "audio/aac")
+    assert fake.sent[4].files["voice"] == ("voice.aac", b"raw-aac", "audio/aac")
+    assert fake.sent[5].files["voice"] == ("clip.aac", b"clip-bytes", "audio/aac")
+    assert fake.sent[6].files["file"] == ("monthly.pdf", b"%PDF-1.7 body", "application/pdf")
+    assert r1.file_name == "monthly.pdf" and r1.file_size == len(b"%PDF-1.7 body") and r1.caption == "report"
+    assert fake.sent[7].files["file"] == ("notes.txt", b"hello world", "text/plain")
+    assert r2.file_name == "summary.txt" and r2.file_size == len(b"hello world")
+    assert fake.sent[8].fields == {"chat_id": "g1", "file_url": "https://example.com/a.csv"}
+    assert r3.file_name == "a.csv"
+
+
+def test_file_link_and_sticker_url_parsing() -> None:
+    file_event: dict[str, Any] = {
+        "event_name": "message.file.received",
+        "message": {
+            "message_id": "m1",
+            "date": 1750316131602,
+            "message_type": "CHAT_FILE",
+            "from": {"id": "u1", "display_name": "Ted", "is_bot": False},
+            "chat": {"id": "g1", "chat_type": "GROUP"},
+            "file_url": "https://cdn.example.com/bao-cao.pdf",
+            "file_name": "bao-cao.pdf",
+            "file_size": 284193,
+        },
+    }
+    link_event = {
+        "event_name": "message.link.received",
+        "message": {
+            "message_id": "m2",
+            "date": 1750316131602,
+            "message_type": "CHAT_LINK",
+            "from": {"id": "u1", "display_name": "Ted", "is_bot": False},
+            "chat": {"id": "g1", "chat_type": "GROUP"},
+            "link_url": "https://bot.zaloplatforms.com/docs/",
+            "title": "Zalo Bot Platform",
+            "description": "Official docs",
+            "thumbnail_url": "https://example.com/thumb.jpg",
+            "caption": "@Bot Helper check this",
+        },
+    }
+    sticker_event = {
+        "event_name": "message.sticker.received",
+        "message": {
+            "message_id": "m3",
+            "date": 1750316131602,
+            "message_type": "CHAT_STICKER",
+            "from": {"id": "u1", "display_name": "Ted", "is_bot": False},
+            "chat": {"id": "u1", "chat_type": "PRIVATE"},
+            "sticker": "abc123",
+            "sticker_url": "https://example.com/s.webp",
+        },
+    }
+    uf, ul, us = Update.from_dict(file_event), Update.from_dict(link_event), Update.from_dict(sticker_event)
+    assert uf.event_name == EventName.FILE and uf.message is not None
+    assert (uf.message.file_url, uf.message.file_name, uf.message.file_size) == (
+        "https://cdn.example.com/bao-cao.pdf",
+        "bao-cao.pdf",
+        284193,
+    )
+    assert uf.message.chat.is_group
+    assert ul.event_name == EventName.LINK and ul.message is not None
+    assert (
+        ul.message.link_url,
+        ul.message.title,
+        ul.message.description,
+        ul.message.thumbnail_url,
+        ul.message.caption,
+    ) == (
+        "https://bot.zaloplatforms.com/docs/",
+        "Zalo Bot Platform",
+        "Official docs",
+        "https://example.com/thumb.jpg",
+        "@Bot Helper check this",
+    )
+    assert us.message is not None and us.message.sticker_url == "https://example.com/s.webp"
+    # malformed file_size is ignored cleanly
+    bad_size = Update.from_dict({**file_event, "message": {**file_event["message"], "file_size": "not-a-number"}})
+    assert bad_size.message is not None and bad_size.message.file_size is None
+    bool_size = Update.from_dict({**file_event, "message": {**file_event["message"], "file_size": True}})
+    assert bool_size.message is not None and bool_size.message.file_size is None
 
 
 def test_send_message_parse_mode_and_text(fake: FakeZalo) -> None:
@@ -157,11 +278,26 @@ def test_send_long_message(fake: FakeZalo) -> None:
         (lambda b: b.send_message("c", "x" * 2001), "text is 2001"),
         (lambda b: b.send_message("", "x"), "chat_id"),
         (lambda b: b.send_photo("c", "/tmp/a.jpg"), "URL"),
+        (lambda b: b.send_photo("c", b""), "empty"),
+        (lambda b: b.send_photo("c", ("", b"abc")), "filename"),
+        (lambda b: b.send_photo("c", ("a.jpg",)), "tuple"),
         (lambda b: b.send_photo("c", "https://e.com/a.jpg", caption=""), "caption"),
         (lambda b: b.send_photo("c", "https://e.com/a.jpg", caption="x" * 2001), "caption"),
         (lambda b: b.send_sticker("c", " "), "sticker"),
+        (lambda b: b.send_voice("c"), "either"),
+        (lambda b: b.send_voice("c", "https://e.com/a.aac", voice=b"x"), "not both"),
         (lambda b: b.send_voice("c", "https://e.com/a.mp3"), ".aac"),
         (lambda b: b.send_voice("c", "file.aac"), "URL"),
+        (lambda b: b.send_voice("c", voice=("clip.mp3", b"abc")), ".aac"),
+        (lambda b: b.send_file("c"), "either"),
+        (lambda b: b.send_file("c", b"abc", file_url="https://e.com/a.pdf"), "not both"),
+        (lambda b: b.send_file("c", "local.pdf"), "URL"),
+        (lambda b: b.send_file("c", file_url="local.pdf"), "URL"),
+        (lambda b: b.send_file("c", b""), "empty"),
+        (lambda b: b.send_file("c", "https://e.com/a.pdf", file_name=""), "file_name"),
+        (lambda b: b.send_file("c", "https://e.com/a.pdf", file_name="x" * 256), "file_name"),
+        (lambda b: b.send_file("c", "https://e.com/a.pdf", caption=""), "caption"),
+        (lambda b: b.send_file("c", "https://e.com/a.pdf", caption="x" * 2001), "caption"),
         (lambda b: b.set_webhook("http://e.com/h", "12345678"), "https"),
         (lambda b: b.set_webhook("https://e.com/h", "1234567"), "secret_token"),
         (lambda b: b.set_webhook("https://e.com/h", "x" * 257), "secret_token"),
@@ -172,6 +308,26 @@ def test_validation(call: Any, match: str) -> None:
     with (
         Bot(TOKEN, transport=recording(calls, {"ok": True, "result": {}})) as bot,
         pytest.raises(ValueError, match=match),
+    ):
+        call(bot)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda b: b.send_photo("c", 123),
+        lambda b: b.send_photo("c", io.StringIO("not bytes")),
+        lambda b: b.send_photo("c", ("a.jpg", 123)),
+        lambda b: b.send_voice("c", voice="https://e.com/a.aac"),
+        lambda b: b.send_file("c", file_url=123),
+    ],
+)
+def test_upload_type_errors(call: Any) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    with (
+        Bot(TOKEN, transport=recording(calls, {"ok": True, "result": {}})) as bot,
+        pytest.raises(TypeError),
     ):
         call(bot)
     assert calls == []
@@ -201,7 +357,17 @@ def test_bad_token(token: str) -> None:
         (404, errors.NotFound),
         (408, errors.TimedOut),
         (410, errors.InvalidChat),
+        (422, errors.ChatNotAllowed),
+        (423, errors.ProhibitedContent),
+        (424, errors.InvalidPhoto),
+        (425, errors.InvalidSticker),
+        (426, errors.TestWebhookLimitExceeded),
+        (428, errors.InvalidVoice),
         (429, errors.QuotaExceeded),
+        (431, errors.InvalidFileUrl),
+        (432, errors.UnsupportedFileFormat),
+        (433, errors.FileTooLarge),
+        (503, errors.ServiceUnavailable),
         (500, errors.ZaloError),
     ],
 )
@@ -309,6 +475,14 @@ def test_retry_on_quota_then_success(fake: FakeZalo, monkeypatch: pytest.MonkeyP
     assert sleeps == [0.5, 1.0]
 
 
+def test_retry_on_service_unavailable(fake: FakeZalo, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("zalobot.client.time.sleep", lambda s: None)
+    fake.fail(503, times=1)
+    with fake.bot(retry=RetryPolicy(attempts=2)) as bot:
+        assert bot.get_me().id
+    assert len(fake.calls) == 2
+
+
 def test_retry_gives_up(fake: FakeZalo, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("zalobot.client.time.sleep", lambda s: None)
     fake.fail(429, times=5)
@@ -378,8 +552,12 @@ async def test_async_all_methods(fake: FakeZalo) -> None:
         assert await bot.get_updates() == []
         await bot.send_message("c", "hello")
         await bot.send_photo("c", "https://e.com/a.jpg")
+        await bot.send_photo("c", ("pic.png", b"png-bytes"))
         await bot.send_sticker("c", "abc")
         await bot.send_voice("c", "https://e.com/v.aac")
+        await bot.send_voice("c", voice=b"aac-bytes")
+        await bot.send_file("c", "https://e.com/report.pdf")
+        await bot.send_file("c", ("doc.txt", b"hello"), caption="hi")
         assert await bot.send_chat_action("c") is True
         assert len(await bot.send_long_message("c", "a\n" * 1500)) == 2
         info = await bot.set_webhook("https://e.com/h", "secret-123")
@@ -387,13 +565,20 @@ async def test_async_all_methods(fake: FakeZalo) -> None:
         assert (await bot.test_webhook()).ok
         assert (await bot.get_webhook_info()).url == "https://e.com/h"
         assert (await bot.delete_webhook()).url == ""
-    assert [r.method for r in fake.sent][:5] == [
+    assert [r.method for r in fake.sent][:9] == [
         "sendMessage",
+        "sendPhoto",
         "sendPhoto",
         "sendSticker",
         "sendVoice",
+        "sendVoice",
+        "sendFile",
+        "sendFile",
         "sendChatAction",
     ]
+    assert fake.sent[2].files["photo"] == ("pic.png", b"png-bytes", "image/png")
+    assert fake.sent[5].files["voice"] == ("voice.aac", b"aac-bytes", "audio/aac")
+    assert fake.sent[7].files["file"] == ("doc.txt", b"hello", "text/plain")
 
 
 async def test_async_errors_and_retry(fake: FakeZalo, monkeypatch: pytest.MonkeyPatch) -> None:

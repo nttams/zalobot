@@ -7,7 +7,8 @@ from zalobot import Context, Dispatcher, F, Router
 
 dp = Dispatcher()
 
-@dp.command("add", "a")                   # "/add 50k coffee" or "/a ..." (any case)
+
+@dp.command("add", "a")  # "/add 50k coffee" or "/a ..." (any case)
 def add(ctx: Context) -> None:
     amount, _, note = ctx.args.partition(" ")
     ctx.reply_text(f"Added {amount} for {note}")
@@ -21,10 +22,13 @@ were added, then the routers added with `include()`, then its `fallback` (only t
 ```python
 admin = Router("admin")
 
+
 @admin.command("stats", filters=(F.from_user("6ede9afa66b88fe6d6a9"),))
 def stats(ctx: Context) -> None: ...
 
+
 dp.include(admin)
+
 
 @dp.fallback
 def unknown(ctx: Context) -> None:
@@ -35,14 +39,15 @@ def unknown(ctx: Context) -> None:
 
 | Filter | Matches |
 |---|---|
-| `F.text`, `F.photo`, `F.sticker`, `F.voice` | the message kind |
+| `F.text`, `F.photo`, `F.sticker`, `F.voice`, `F.file`, `F.link` | the message kind |
 | `F.unsupported` | a message Zalo withholds (protected accounts) |
-| `F.private`, `F.group` | the chat type (bots in groups are in beta at Zalo) |
+| `F.private`, `F.group` | the chat type (`PRIVATE` or `GROUP`) |
 | `F.command("a", "b")` | `/a` or `/b`; `F.command()` = any command |
-| `F.regex(r"\d+k")` | text, or a photo caption, matching the pattern |
+| `F.regex(r"\d+k")` | text, or a photo/link caption, matching the pattern |
+| `F.mentioned("Bot MyShop")` | text or caption mentioning `@Bot MyShop` (case-insensitive) |
 | `F.from_user(id, ...)`, `F.chat(id, ...)` | given senders or chats |
 
-Combine them: `F.text & F.private`, `F.photo | F.sticker`, `~F.command()`.
+Combine them: `F.text & F.private`, `F.photo | F.file`, `~F.command()`.
 
 ## The context
 
@@ -51,10 +56,38 @@ Combine them: `F.text & F.private`, `F.photo | F.sticker`, `~F.command()`.
 | `ctx.update`, `ctx.message` | the update and its message |
 | `ctx.text`, `ctx.command`, `ctx.args` | the text, the command word, the text after it |
 | `ctx.chat_id`, `ctx.user_id` | where it came from |
+| `ctx.is_private`, `ctx.is_group` | whether the message came from a 1-to-1 chat or a group |
+| `ctx.strip_mention(bot_name)` | `ctx.text` with a leading `@bot_name` group mention removed |
 | `ctx.reply_text(text, parse_mode=None)` | send text or a `Text` |
 | `ctx.reply_long(text)` | text over 2,000 characters, split at line breaks |
-| `ctx.reply_photo(url, caption)`, `ctx.reply_sticker(id)`, `ctx.reply_voice(aac_url)` | media |
+| `ctx.reply_photo(photo, caption)` | image URL or uploaded file (`Path`, `bytes`, binary file) |
+| `ctx.reply_sticker(id)` | sticker |
+| `ctx.reply_voice(voice_url, voice=...)` | `.aac` URL or uploaded `.aac` file (1-to-1 and groups) |
+| `ctx.reply_file(file, file_url=..., file_name=..., caption=...)` | file URL or uploaded file (1-to-1 and groups) |
 | `ctx.typing()` | show "typing..." |
+
+## Group chats
+
+To add your bot to a Zalo group:
+
+1. Open the **Zalo Bot Creator** mini app, pick your bot and share the link under **"Mời Bot vào nhóm"**
+   (*"Invite bot to group"*) into the group chat.
+2. The group owner taps the link and confirms **"Thêm Bot vào Nhóm"** (*"Add bot to group"*).
+
+Inside a group, Zalo delivers updates when a member **replies directly** to one of the bot's messages or
+**`@mentions`** the bot. `ctx.message.chat.chat_type` is `"GROUP"` (`ctx.is_group` is `True`), and `ctx.chat_id` is
+the group id you reply to. Because group text and link captions may start with `@BotName`, use
+`ctx.strip_mention(bot_name)` (or `zalobot.strip_mention`) before parsing commands or prompts:
+
+```python
+@dp.message(F.group & F.text)
+def on_group(ctx: Context) -> None:
+    body = (ctx.strip_mention("Bot MyShop") or "").strip()
+    ctx.reply_text(f"Heard in group: {body}")
+```
+
+`send_message`, `send_photo`, `send_sticker`, `send_voice` and `send_file` all support group chats. See
+`examples/group_bot.py` for a full example.
 
 ## Errors in handlers
 

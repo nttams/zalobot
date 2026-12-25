@@ -6,6 +6,7 @@ library knows about it.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -19,13 +20,15 @@ class EventName(StrEnum):
     IMAGE = "message.image.received"
     STICKER = "message.sticker.received"
     VOICE = "message.voice.received"
+    FILE = "message.file.received"
+    LINK = "message.link.received"
     # The sender is in a protected group (children, people with disabilities, ...): Zalo withholds the content.
     UNSUPPORTED = "message.unsupported.received"
 
 
 class ChatType(StrEnum):
     PRIVATE = "PRIVATE"
-    GROUP = "GROUP"  # beta: in a group the bot only sees @mentions and replies to its own messages
+    GROUP = "GROUP"  # in a group, the bot receives replies to its own messages and @mentions
 
 
 class ChatAction(StrEnum):
@@ -36,6 +39,19 @@ class ChatAction(StrEnum):
 class ParseMode(StrEnum):
     MARKDOWN = "markdown"
     HTML = "html"
+
+
+def strip_mention(text: str, bot_name: str) -> str:
+    """Remove a leading ``@bot_name`` group mention from ``text`` (case-insensitive).
+
+    >>> strip_mention("@Bot MyShop /help", "Bot MyShop")
+    '/help'
+    """
+    clean_name = bot_name.strip().lstrip("@").strip()
+    if not clean_name:
+        return text
+    pattern = re.compile(rf"^\s*@{re.escape(clean_name)}(?=$|[\s,:])[\s,:]*", re.IGNORECASE)
+    return pattern.sub("", text, count=1)
 
 
 def _split_command(text: str | None) -> tuple[str | None, str]:
@@ -51,6 +67,15 @@ def _ms(value: Any) -> datetime | None:
     try:
         return datetime.fromtimestamp(int(value) / 1000, tz=UTC)
     except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _opt_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
         return None
 
 
@@ -98,13 +123,20 @@ class Message:
     date: datetime | None
     from_user: User
     chat: Chat
-    message_type: str = ""  # CHAT_TEXT, CHAT_PHOTO, CHAT_STICKER, CHAT_VOICE
+    message_type: str = ""  # CHAT_TEXT, CHAT_PHOTO, CHAT_STICKER, CHAT_VOICE, CHAT_FILE, CHAT_LINK
     text: str | None = None
     photo_url: str | None = None
     caption: str | None = None
     sticker: str | None = None
-    sticker_url: str | None = None  # the JSON field is "url"
+    sticker_url: str | None = None  # documented as "sticker_url"; older API payloads sent "url"
     voice_url: str | None = None
+    file_url: str | None = None
+    file_name: str | None = None
+    file_size: int | None = None
+    link_url: str | None = None
+    title: str | None = None
+    description: str | None = None
+    thumbnail_url: str | None = None
     raw: JSON = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
@@ -120,8 +152,15 @@ class Message:
             photo_url=d.get("photo_url"),
             caption=d.get("caption"),
             sticker=d.get("sticker"),
-            sticker_url=d.get("url"),
+            sticker_url=d.get("sticker_url") or d.get("url"),
             voice_url=d.get("voice_url"),
+            file_url=d.get("file_url"),
+            file_name=d.get("file_name"),
+            file_size=_opt_int(d.get("file_size")),
+            link_url=d.get("link_url"),
+            title=d.get("title"),
+            description=d.get("description"),
+            thumbnail_url=d.get("thumbnail_url"),
             raw=d,
         )
 
@@ -154,6 +193,12 @@ class Update:
         _, rest = _split_command(self.text)
         return rest
 
+    def strip_mention(self, bot_name: str) -> str | None:
+        """``self.text`` with a leading ``@bot_name`` group mention removed (``None`` when there is no text)."""
+        if self.text is None:
+            return None
+        return strip_mention(self.text, bot_name)
+
     @classmethod
     def from_dict(cls, d: JSON) -> Update:
         m = d.get("message")
@@ -185,12 +230,24 @@ class BotInfo:
 class SentMessage:
     message_id: str
     date: datetime | None
+    message_type: str = ""
+    file_name: str | None = None
+    file_size: int | None = None
+    caption: str | None = None
     raw: JSON = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def from_dict(cls, d: JSON | None) -> SentMessage:
         d = d or {}
-        return cls(message_id=str(d.get("message_id") or ""), date=_ms(d.get("date")), raw=d)
+        return cls(
+            message_id=str(d.get("message_id") or ""),
+            date=_ms(d.get("date")),
+            message_type=d.get("message_type") or "",
+            file_name=d.get("file_name"),
+            file_size=_opt_int(d.get("file_size")),
+            caption=d.get("caption"),
+            raw=d,
+        )
 
 
 @dataclass(frozen=True)

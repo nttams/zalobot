@@ -3,18 +3,28 @@
 Official API docs: https://bot.zaloplatforms.com/docs/
 """
 
-from zalobot._core import RetryPolicy
+from zalobot._core import FileInput, RetryPolicy
 from zalobot.client import AsyncBot, Bot
 from zalobot.dispatcher import AsyncContext, Context, Dispatcher, Router, WebhookActiveError
 from zalobot.errors import (
     BadRequest,
+    ChatNotAllowed,
+    FileTooLarge,
     Forbidden,
     InvalidChat,
+    InvalidFileUrl,
+    InvalidPhoto,
+    InvalidSticker,
+    InvalidVoice,
     NetworkError,
     NotFound,
+    ProhibitedContent,
     QuotaExceeded,
+    ServiceUnavailable,
+    TestWebhookLimitExceeded,
     TimedOut,
     Unauthorized,
+    UnsupportedFileFormat,
     ZaloError,
 )
 from zalobot.filters import F, Filter
@@ -32,6 +42,7 @@ from zalobot.types import (
     User,
     WebhookCheck,
     WebhookInfo,
+    strip_mention,
 )
 from zalobot.webhook import AsyncWebhookHandler, WebhookHandler
 
@@ -46,27 +57,38 @@ __all__ = [
     "BotInfo",
     "Chat",
     "ChatAction",
+    "ChatNotAllowed",
     "ChatType",
     "Color",
     "Context",
     "Dispatcher",
     "EventName",
     "F",
+    "FileInput",
+    "FileTooLarge",
     "Filter",
     "Forbidden",
     "InvalidChat",
+    "InvalidFileUrl",
+    "InvalidPhoto",
+    "InvalidSticker",
+    "InvalidVoice",
     "Message",
     "NetworkError",
     "NotFound",
     "ParseMode",
+    "ProhibitedContent",
     "QuotaExceeded",
     "RetryPolicy",
     "Router",
     "SentMessage",
+    "ServiceUnavailable",
     "Size",
+    "TestWebhookLimitExceeded",
     "Text",
     "TimedOut",
     "Unauthorized",
+    "UnsupportedFileFormat",
     "Update",
     "User",
     "WebhookActiveError",
@@ -76,4 +98,5 @@ __all__ = [
     "ZaloError",
     "__version__",
     "split_text",
+    "strip_mention",
 ]

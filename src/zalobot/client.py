@@ -13,7 +13,7 @@ from typing import Any, TypeVar
 import httpx
 
 from zalobot import _core, errors
-from zalobot._core import API_BASE, DEFAULT_TIMEOUT, NO_RETRY, POLL_TIMEOUT, Call, RetryPolicy
+from zalobot._core import API_BASE, DEFAULT_TIMEOUT, NO_RETRY, POLL_TIMEOUT, Call, FileInput, RetryPolicy
 from zalobot.text import Text, split_text
 from zalobot.types import BotInfo, ChatAction, ParseMode, SentMessage, Update, WebhookCheck, WebhookInfo
 
@@ -103,7 +103,15 @@ class Bot(_Base):
     def _once(self, call: Call[T]) -> T:
         failure: errors.NetworkError | None = None
         try:
-            response = self._client.post(self._url(call.method), json=call.fields, timeout=self._timeout(call))
+            if call.files:
+                response = self._client.post(
+                    self._url(call.method),
+                    data={k: str(v) for k, v in call.fields.items()},
+                    files=call.files,
+                    timeout=self._timeout(call),
+                )
+            else:
+                response = self._client.post(self._url(call.method), json=call.fields, timeout=self._timeout(call))
         except httpx.HTTPError as e:
             failure = _core.network_error(call.method, e, self._token)
         if failure is not None:  # raised outside the except block: no __context__ holding the request (and its URL)
@@ -111,7 +119,7 @@ class Bot(_Base):
         result = _core.parse_answer(call.method, response.status_code, response.content, self._token)
         return call.convert(result)
 
-    # --- the 11 Bot API methods ---------------------------------------------------------------------------
+    # --- the 12 Bot API methods ---------------------------------------------------------------------------
 
     def get_me(self) -> BotInfo:
         """Check the token; returns the bot's id, name and type."""
@@ -146,17 +154,37 @@ class Bot(_Base):
         """Send 1 to 2000 characters. Style with ``parse_mode`` ("markdown"/"html") or pass a :class:`Text`."""
         return self.call(_core.send_message(chat_id, text, parse_mode))
 
-    def send_photo(self, chat_id: str, photo: str, caption: str | None = None) -> SentMessage:
-        """Send the image at the URL ``photo``, with an optional caption (1 to 2000 characters)."""
+    def send_photo(self, chat_id: str, photo: str | FileInput, caption: str | None = None) -> SentMessage:
+        """Send an image to a 1-to-1 chat or a group: pass an HTTPS URL or upload a JPEG/PNG/WebP file
+        (``Path``, ``bytes``, binary file, or ``(filename, data)``), with an optional caption (1 to 2000 characters)."""
         return self.call(_core.send_photo(chat_id, photo, caption))
 
     def send_sticker(self, chat_id: str, sticker: str) -> SentMessage:
         """Send a sticker by id (from https://stickers.zaloapp.com/)."""
         return self.call(_core.send_sticker(chat_id, sticker))
 
-    def send_voice(self, chat_id: str, voice_url: str) -> SentMessage:
-        """Send the ``.aac`` file at ``voice_url`` as a voice message (1-to-1 chats only)."""
-        return self.call(_core.send_voice(chat_id, voice_url))
+    def send_voice(
+        self,
+        chat_id: str,
+        voice_url: str | FileInput | None = None,
+        *,
+        voice: FileInput | None = None,
+    ) -> SentMessage:
+        """Send an ``.aac`` voice message to a 1-to-1 chat or a group, by URL or multipart upload."""
+        return self.call(_core.send_voice(chat_id, voice_url, voice=voice))
+
+    def send_file(
+        self,
+        chat_id: str,
+        file: str | FileInput | None = None,
+        *,
+        file_url: str | None = None,
+        file_name: str | None = None,
+        caption: str | None = None,
+    ) -> SentMessage:
+        """Send a file to a 1-to-1 chat or a group: pass an HTTPS URL or upload a file (``Path``, ``bytes``,
+        binary file, or ``(filename, data)``). Optional ``file_name`` (up to 255 chars) and ``caption``."""
+        return self.call(_core.send_file(chat_id, file, file_url=file_url, file_name=file_name, caption=caption))
 
     def send_chat_action(self, chat_id: str, action: ChatAction | str = ChatAction.TYPING) -> bool:
         """Show "typing..." (or another action) in the chat for a moment."""
@@ -221,7 +249,17 @@ class AsyncBot(_Base):
     async def _once(self, call: Call[T]) -> T:
         failure: errors.NetworkError | None = None
         try:
-            response = await self._client.post(self._url(call.method), json=call.fields, timeout=self._timeout(call))
+            if call.files:
+                response = await self._client.post(
+                    self._url(call.method),
+                    data={k: str(v) for k, v in call.fields.items()},
+                    files=call.files,
+                    timeout=self._timeout(call),
+                )
+            else:
+                response = await self._client.post(
+                    self._url(call.method), json=call.fields, timeout=self._timeout(call)
+                )
         except httpx.HTTPError as e:
             failure = _core.network_error(call.method, e, self._token)
         if failure is not None:
@@ -252,14 +290,31 @@ class AsyncBot(_Base):
     ) -> SentMessage:
         return await self.call(_core.send_message(chat_id, text, parse_mode))
 
-    async def send_photo(self, chat_id: str, photo: str, caption: str | None = None) -> SentMessage:
+    async def send_photo(self, chat_id: str, photo: str | FileInput, caption: str | None = None) -> SentMessage:
         return await self.call(_core.send_photo(chat_id, photo, caption))
 
     async def send_sticker(self, chat_id: str, sticker: str) -> SentMessage:
         return await self.call(_core.send_sticker(chat_id, sticker))
 
-    async def send_voice(self, chat_id: str, voice_url: str) -> SentMessage:
-        return await self.call(_core.send_voice(chat_id, voice_url))
+    async def send_voice(
+        self,
+        chat_id: str,
+        voice_url: str | FileInput | None = None,
+        *,
+        voice: FileInput | None = None,
+    ) -> SentMessage:
+        return await self.call(_core.send_voice(chat_id, voice_url, voice=voice))
+
+    async def send_file(
+        self,
+        chat_id: str,
+        file: str | FileInput | None = None,
+        *,
+        file_url: str | None = None,
+        file_name: str | None = None,
+        caption: str | None = None,
+    ) -> SentMessage:
+        return await self.call(_core.send_file(chat_id, file, file_url=file_url, file_name=file_name, caption=caption))
 
     async def send_chat_action(self, chat_id: str, action: ChatAction | str = ChatAction.TYPING) -> bool:
         return await self.call(_core.send_chat_action(chat_id, action))

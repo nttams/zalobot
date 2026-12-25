@@ -129,9 +129,17 @@ def test_send_voice(bot: Bot, chat_id: str) -> None:
     assert bot.send_voice(chat_id, VOICE_URL).message_id
 
 
+def test_send_file(bot: Bot, chat_id: str) -> None:
+    sent = bot.send_file(chat_id, ("zalobot-live-test.txt", b"zalobot live test file\n"), caption="zalobot live test")
+    assert sent.message_id
+    assert sent.file_name == "zalobot-live-test.txt"
+
+
 def test_error_for_unknown_chat(bot: Bot) -> None:
     with pytest.raises(errors.InvalidChat):
         bot.send_message("0000000000000000000", "nobody is here")
+    with pytest.raises(errors.InvalidChat):
+        bot.send_file("0000000000000000000", ("test.txt", b"hello"))
 
 
 def test_no_webhook_answers(bot: Bot) -> None:

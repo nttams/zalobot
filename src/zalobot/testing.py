@@ -21,10 +21,15 @@ import time
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from email.parser import BytesParser
+from email.policy import default as email_policy
+from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlparse
 
 import httpx
 
+from zalobot._core import UploadPart
 from zalobot.client import AsyncBot, Bot
 from zalobot.types import JSON, ChatType, EventName
 
@@ -33,7 +38,8 @@ __all__ = ["FakeZalo", "SentRecord"]
 FAKE_TOKEN = "1234567890:fake-zalobot-token"  # noqa: S105 (a fake)
 SECRET_HEADER = "X-Bot-Api-Secret-Token"  # noqa: S105 (a header name)
 
-_SEND_METHODS = {"sendMessage", "sendPhoto", "sendSticker", "sendVoice", "sendChatAction"}
+_SEND_METHODS = {"sendMessage", "sendPhoto", "sendSticker", "sendVoice", "sendFile", "sendChatAction"}
+_MULTIPART_METHODS = {"sendPhoto", "sendVoice", "sendFile"}
 _METHODS = {
     "getMe",
     "getUpdates",
@@ -54,12 +60,13 @@ class _AsyncWebhook(Protocol):
 
 @dataclass(frozen=True)
 class SentRecord:
-    """One send-type call the bot made (sendMessage, sendPhoto, sendSticker, sendVoice, sendChatAction)."""
+    """One send-type call the bot made (sendMessage, sendPhoto, sendSticker, sendVoice, sendFile, sendChatAction)."""
 
     method: str
     chat_id: str
     fields: JSON
     message_id: str = ""
+    files: dict[str, UploadPart] = field(default_factory=dict)
 
     @property
     def text(self) -> str | None:
@@ -229,6 +236,56 @@ class FakeZalo:
             voice_url=voice_url,
         )
 
+    def push_file(
+        self,
+        file_url: str = "https://example.com/report.pdf",
+        file_name: str = "report.pdf",
+        file_size: int = 1024,
+        *,
+        chat_id: str = "6ede9afa66b88fe6d6a9",
+        user_id: str | None = None,
+        display_name: str = "Ted",
+        chat_type: str = ChatType.PRIVATE,
+    ) -> JSON:
+        return self.push(
+            EventName.FILE,
+            chat_id,
+            user_id or chat_id,
+            display_name,
+            chat_type,
+            "CHAT_FILE",
+            file_url=file_url,
+            file_name=file_name,
+            file_size=file_size,
+        )
+
+    def push_link(
+        self,
+        link_url: str = "https://example.com/article",
+        *,
+        title: str | None = "Example Article",
+        description: str | None = "A short summary",
+        thumbnail_url: str | None = "https://example.com/thumb.jpg",
+        caption: str = "",
+        chat_id: str = "6ede9afa66b88fe6d6a9",
+        user_id: str | None = None,
+        display_name: str = "Ted",
+        chat_type: str = ChatType.PRIVATE,
+    ) -> JSON:
+        return self.push(
+            EventName.LINK,
+            chat_id,
+            user_id or chat_id,
+            display_name,
+            chat_type,
+            "CHAT_LINK",
+            link_url=link_url,
+            title=title,
+            description=description,
+            thumbnail_url=thumbnail_url,
+            caption=caption,
+        )
+
     def push_unsupported(
         self,
         *,
@@ -250,7 +307,18 @@ class FakeZalo:
             403: "Internal server error",
             404: "Not found",
             408: "Request timeout",
+            410: "The chat_id is invalid",
+            422: "Bot is not permitted to send messages to this chat_id",
+            423: "Prohibited content",
+            424: "Invalid image",
+            425: "Invalid sticker",
+            426: "Daily testWebhook call limit reached",
+            428: "Invalid voice file",
             429: "Quota exceeded",
+            431: "Invalid file_url",
+            432: "Unsupported file format",
+            433: "File exceeds allowed size",
+            503: "Service unavailable",
         }
         self._failures.append(_Failure(code, description or names.get(code, "Error"), method, times))
 
@@ -294,16 +362,25 @@ class FakeZalo:
         method = path[len(prefix) :]
         if method not in _METHODS:
             return _error(404, "Not Found")
-        try:
-            fields = json.loads(request.content or b"{}")
-        except ValueError:
-            return _error(400, "Bad request")
+        content_type = request.headers.get("content-type", "")
+        files: dict[str, UploadPart] = {}
+        if content_type.lower().startswith("multipart/form-data"):
+            if method not in _MULTIPART_METHODS:
+                return _error(400, "multipart/form-data is only supported for sendPhoto, sendVoice and sendFile")
+            fields, files = _parse_multipart(content_type, request.content)
+        else:
+            try:
+                fields = json.loads(request.content or b"{}")
+            except ValueError:
+                return _error(400, "Bad request")
         self.calls.append((method, fields))
         failure = self._take_failure(method)
         if failure:
             return _error(failure.code, failure.description)
         if method in _SEND_METHODS and not str(fields.get("chat_id") or ""):
             return _error(400, "chat_id is required")
+        if method in _MULTIPART_METHODS:
+            return getattr(self, f"_api_{method}")(fields, files)  # type: ignore[no-any-return]
         return getattr(self, f"_api_{method}")(fields)  # type: ignore[no-any-return]
 
     def _api_getMe(self, fields: JSON) -> httpx.Response:
@@ -356,10 +433,19 @@ class FakeZalo:
             return _error(404, "Not Found")
         return _ok({"url": self.webhook_url, "updated_at": self.webhook_updated_at})
 
-    def _record(self, method: str, fields: JSON) -> httpx.Response:
+    def _record(
+        self,
+        method: str,
+        fields: JSON,
+        files: dict[str, UploadPart] | None = None,
+        extra: JSON | None = None,
+    ) -> httpx.Response:
         message_id = _message_id()
-        self.sent.append(SentRecord(method, str(fields["chat_id"]), dict(fields), message_id))
-        return _ok({"message_id": message_id, "date": _now_ms()})
+        self.sent.append(SentRecord(method, str(fields["chat_id"]), dict(fields), message_id, dict(files or {})))
+        result: JSON = {"message_id": message_id, "date": _now_ms()}
+        if extra:
+            result.update(extra)
+        return _ok(result)
 
     def _api_sendMessage(self, fields: JSON) -> httpx.Response:
         text = fields.get("text")
@@ -367,26 +453,72 @@ class FakeZalo:
             return _error(400, "text must be 1 to 2000 characters")
         return self._record("sendMessage", fields)
 
-    def _api_sendPhoto(self, fields: JSON) -> httpx.Response:
-        if not fields.get("photo"):
-            return _error(400, "photo is required")
-        return self._record("sendPhoto", fields)
+    def _api_sendPhoto(self, fields: JSON, files: dict[str, UploadPart]) -> httpx.Response:
+        has_url = bool(fields.get("photo"))
+        has_file = "photo" in files
+        if has_url == has_file:
+            return _error(400, "provide exactly one of photo URL or photo file")
+        return self._record("sendPhoto", fields, files)
 
     def _api_sendSticker(self, fields: JSON) -> httpx.Response:
         if not fields.get("sticker"):
             return _error(400, "sticker is required")
         return self._record("sendSticker", fields)
 
-    def _api_sendVoice(self, fields: JSON) -> httpx.Response:
-        if not str(fields.get("voice_url") or "").split("?", 1)[0].lower().endswith(".aac"):
-            return _error(400, "voice_url must be an .aac file")
-        return self._record("sendVoice", fields)
+    def _api_sendVoice(self, fields: JSON, files: dict[str, UploadPart]) -> httpx.Response:
+        has_url = bool(fields.get("voice_url"))
+        has_file = "voice" in files
+        if has_url == has_file:
+            return _error(400, "provide exactly one of voice_url or voice file")
+        if has_url and not str(fields.get("voice_url") or "").split("?", 1)[0].lower().endswith(".aac"):
+            return _error(428, "voice_url must be an .aac file")
+        if has_file and not files["voice"][0].lower().endswith(".aac"):
+            return _error(428, "voice file must be an .aac file")
+        return self._record("sendVoice", fields, files)
+
+    def _api_sendFile(self, fields: JSON, files: dict[str, UploadPart]) -> httpx.Response:
+        has_url = bool(fields.get("file_url"))
+        has_file = "file" in files
+        if has_url == has_file:
+            return _error(400, "provide exactly one of file_url or file upload")
+        if has_file:
+            uploaded_name, payload, _ = files["file"]
+            name = str(fields.get("file_name") or uploaded_name)
+            size = len(payload)
+        else:
+            url_name = Path(urlparse(str(fields["file_url"])).path).name or "file"
+            name = str(fields.get("file_name") or url_name)
+            size = 0
+        extra: JSON = {"message_type": "CHAT_FILE", "file_name": name, "file_size": size}
+        if fields.get("caption") is not None:
+            extra["caption"] = fields["caption"]
+        return self._record("sendFile", fields, files, extra)
 
     def _api_sendChatAction(self, fields: JSON) -> httpx.Response:
         if fields.get("action") not in ("typing", "upload_photo"):
             return _error(400, "Bad request")
         self.sent.append(SentRecord("sendChatAction", str(fields["chat_id"]), dict(fields)))
         return httpx.Response(200, json={"ok": True})
+
+
+def _parse_multipart(content_type: str, body: bytes) -> tuple[JSON, dict[str, UploadPart]]:
+    message = BytesParser(policy=email_policy).parsebytes(
+        f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode() + body
+    )
+    fields: JSON = {}
+    files: dict[str, UploadPart] = {}
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if not isinstance(name, str) or not name:
+            continue
+        payload = part.get_payload(decode=True)
+        raw = payload if isinstance(payload, bytes) else b""
+        filename = part.get_filename()
+        if filename is not None:
+            files[name] = (filename, raw, part.get_content_type())
+        else:
+            fields[name] = raw.decode("utf-8", errors="replace")
+    return fields, files
 
 
 def _ok(result: Any) -> httpx.Response:

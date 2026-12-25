@@ -1,17 +1,21 @@
 """What the sync and async clients share: request building, answer parsing, validation, retries, redaction.
 
-Every Bot API call is ``POST {base_url}/bot<TOKEN>/<method>`` with a JSON body; the answer is
-``{"ok": true, "result": ...}`` or ``{"ok": false, "error_code": N, "description": "..."}``.
+Every Bot API call is ``POST {base_url}/bot<TOKEN>/<method>`` with a JSON body (or ``multipart/form-data`` for file
+uploads on ``sendPhoto``, ``sendVoice`` and ``sendFile``); the answer is ``{"ok": true, "result": ...}`` or
+``{"ok": false, "error_code": N, "description": "..."}``.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import mimetypes
+import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from pathlib import Path
+from typing import Any, BinaryIO, Generic, TypeAlias, TypeVar
 
 import httpx
 
@@ -32,13 +36,20 @@ API_BASE = "https://bot-api.zaloplatforms.com"
 DEFAULT_TIMEOUT = 30.0
 POLL_TIMEOUT = 30  # getUpdates' own default wait, in seconds
 _POLL_HTTP_MARGIN = 10.0  # the HTTP request waits this much longer than the long poll
+FILE_NAME_LIMIT = 255
 
 T = TypeVar("T")
+
+FileInput: TypeAlias = (
+    os.PathLike[str] | bytes | BinaryIO | tuple[str, bytes | BinaryIO] | tuple[str, bytes | BinaryIO, str]
+)
+UploadPart: TypeAlias = tuple[str, bytes, str]
 
 
 @dataclass(frozen=True)
 class RetryPolicy:
-    """Retry 429 (quota) and network errors with doubling waits. 401 and other API errors are never retried.
+    """Retry 429 (quota), 503 (maintenance) and network errors with doubling waits. 401 and other API errors are
+    never retried.
 
     ``attempts`` counts every try, so ``attempts=1`` means no retry (the default when no policy is given).
     """
@@ -53,11 +64,12 @@ class RetryPolicy:
             raise ValueError("attempts must be at least 1")
 
     def should_retry(self, error: errors.ZaloError, attempt: int, idempotent: bool = True) -> bool:
-        """Quota errors are always safe to retry (Zalo refused the call). A network error is retried for reads, and
-        for sends only when the request never left: retrying a send Zalo may have delivered would send it twice."""
+        """Quota and maintenance errors are always safe to retry (Zalo refused the call). A network error is retried
+        for reads, and for sends only when the request never left: retrying a send Zalo may have delivered would
+        send it twice."""
         if attempt >= self.attempts:
             return False
-        if isinstance(error, errors.QuotaExceeded):
+        if isinstance(error, (errors.QuotaExceeded, errors.ServiceUnavailable)):
             return True
         if not self.retry_network or not isinstance(error, errors.NetworkError):
             return False
@@ -72,7 +84,8 @@ NO_RETRY = RetryPolicy(attempts=1)
 
 @dataclass(frozen=True)
 class Call(Generic[T]):
-    """One prepared API call: the method, its JSON fields and how to turn ``result`` into a typed value."""
+    """One prepared API call: the method, its fields (JSON or multipart form) and how to turn ``result`` into a
+    typed value."""
 
     method: str
     fields: JSON
@@ -82,6 +95,7 @@ class Call(Generic[T]):
     # message came. getWebhookInfo: 404 = no webhook is set (the real API; the docs show url "").
     empty_on: frozenset[int] = frozenset()
     idempotent: bool = True  # False for sends: repeating one after it may have arrived sends it twice
+    files: dict[str, UploadPart] | None = None
 
 
 def redact(text: str, token: str) -> str:
@@ -276,14 +290,76 @@ def send_message(chat_id: str, text: str | Text, parse_mode: ParseMode | str | N
     return Call("sendMessage", fields, SentMessage.from_dict, idempotent=False)
 
 
-def send_photo(chat_id: str, photo: str, caption: str | None = None) -> Call[SentMessage]:
-    if not isinstance(photo, str) or not photo.lower().startswith(("http://", "https://")):
-        raise ValueError("photo must be an http(s) URL of the image (Zalo fetches it)")
-    fields: JSON = {"chat_id": _check_chat(chat_id), "photo": photo}
+def _check_url(name: str, value: str) -> str:
+    if not value.lower().startswith(("http://", "https://")):
+        raise ValueError(f"{name} must be an http(s) URL (or pass a Path, bytes or binary file to upload)")
+    return value
+
+
+def _guess_mime(name: str) -> str:
+    if name.lower().endswith(".aac"):
+        return "audio/aac"
+    return mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
+def _read_bytes(field_name: str, data: bytes | BinaryIO) -> bytes:
+    if isinstance(data, bytes):
+        return data
+    if hasattr(data, "read"):
+        content = data.read()
+        if not isinstance(content, bytes):
+            raise TypeError(f"{field_name} stream must return bytes (open the file in binary mode)")
+        return content
+    raise TypeError(f"{field_name} must be a Path, bytes, binary file or (filename, bytes) tuple")
+
+
+def _prepare_upload(
+    field_name: str,
+    source: FileInput,
+    default_name: str,
+    *,
+    require_ext: str | None = None,
+) -> UploadPart:
+    if isinstance(source, os.PathLike):
+        path = Path(source)
+        name = path.name or default_name
+        content = path.read_bytes()
+        content_type = _guess_mime(name)
+    elif isinstance(source, bytes):
+        name, content, content_type = default_name, source, _guess_mime(default_name)
+    elif isinstance(source, tuple):
+        if len(source) not in (2, 3):
+            raise ValueError(f"{field_name} tuple must be (filename, data) or (filename, data, content_type)")
+        name = source[0]
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{field_name} filename must be a non-empty str")
+        content = _read_bytes(field_name, source[1])
+        content_type = source[2] if len(source) == 3 else _guess_mime(name)
+    elif hasattr(source, "read"):
+        raw_name = getattr(source, "name", None)
+        name = Path(raw_name).name if isinstance(raw_name, (str, os.PathLike)) and str(raw_name) else default_name
+        content = _read_bytes(field_name, source)
+        content_type = _guess_mime(name)
+    else:
+        raise TypeError(f"{field_name} must be a URL str, Path, bytes, binary file or (filename, bytes) tuple")
+    if not content:
+        raise ValueError(f"{field_name} file is empty")
+    if require_ext and not name.lower().endswith(require_ext):
+        raise ValueError(f"{field_name} must be an {require_ext} file (the only format Zalo supports)")
+    return name, content, content_type
+
+
+def send_photo(chat_id: str, photo: str | FileInput, caption: str | None = None) -> Call[SentMessage]:
+    fields: JSON = {"chat_id": _check_chat(chat_id)}
+    files: dict[str, UploadPart] | None = None
+    if isinstance(photo, str):
+        fields["photo"] = _check_url("photo", photo)
+    else:
+        files = {"photo": _prepare_upload("photo", photo, "photo.jpg")}
     if caption is not None:
         _check_length("caption", caption, 1, TEXT_LIMIT, utf16=True)
         fields["caption"] = caption
-    return Call("sendPhoto", fields, SentMessage.from_dict, idempotent=False)
+    return Call("sendPhoto", fields, SentMessage.from_dict, idempotent=False, files=files)
 
 
 def send_sticker(chat_id: str, sticker: str) -> Call[SentMessage]:
@@ -294,15 +370,63 @@ def send_sticker(chat_id: str, sticker: str) -> Call[SentMessage]:
     )
 
 
-def send_voice(chat_id: str, voice_url: str) -> Call[SentMessage]:
-    """1-to-1 chats only: Zalo answers ok for a group id but delivers nothing."""
-    if not isinstance(voice_url, str) or not voice_url.lower().startswith(("http://", "https://")):
-        raise ValueError("voice_url must be an http(s) URL")
-    if not voice_url.lower().split("?", 1)[0].endswith(".aac"):
-        raise ValueError("voice_url must point to an .aac file (the only format Zalo supports)")
-    return Call(
-        "sendVoice", {"chat_id": _check_chat(chat_id), "voice_url": voice_url}, SentMessage.from_dict, idempotent=False
-    )
+def send_voice(
+    chat_id: str,
+    voice_url: str | FileInput | None = None,
+    *,
+    voice: FileInput | None = None,
+) -> Call[SentMessage]:
+    """Send an ``.aac`` voice message to a 1-to-1 chat or a group, by URL or multipart upload."""
+    if voice_url is not None and voice is not None:
+        raise ValueError("pass either voice_url or voice, not both")
+    fields: JSON = {"chat_id": _check_chat(chat_id)}
+    if voice is not None:
+        if isinstance(voice, str):
+            raise TypeError("voice must be a Path, bytes or binary file; pass a URL in voice_url")
+        upload = _prepare_upload("voice", voice, "voice.aac", require_ext=".aac")
+        return Call("sendVoice", fields, SentMessage.from_dict, idempotent=False, files={"voice": upload})
+    if voice_url is None:
+        raise ValueError("pass either voice_url or voice")
+    if isinstance(voice_url, str):
+        _check_url("voice_url", voice_url)
+        if not voice_url.lower().split("?", 1)[0].endswith(".aac"):
+            raise ValueError("voice_url must point to an .aac file (the only format Zalo supports)")
+        fields["voice_url"] = voice_url
+        return Call("sendVoice", fields, SentMessage.from_dict, idempotent=False)
+    upload = _prepare_upload("voice", voice_url, "voice.aac", require_ext=".aac")
+    return Call("sendVoice", fields, SentMessage.from_dict, idempotent=False, files={"voice": upload})
+
+
+def send_file(
+    chat_id: str,
+    file: str | FileInput | None = None,
+    *,
+    file_url: str | None = None,
+    file_name: str | None = None,
+    caption: str | None = None,
+) -> Call[SentMessage]:
+    """Send a file (document, archive, image, audio/video) to a 1-to-1 chat or a group, by URL or multipart upload."""
+    if file is not None and file_url is not None:
+        raise ValueError("pass either file or file_url, not both")
+    fields: JSON = {"chat_id": _check_chat(chat_id)}
+    files: dict[str, UploadPart] | None = None
+    if file_url is not None:
+        if not isinstance(file_url, str):
+            raise TypeError("file_url must be a str")
+        fields["file_url"] = _check_url("file_url", file_url)
+    elif file is None:
+        raise ValueError("pass either file or file_url")
+    elif isinstance(file, str):
+        fields["file_url"] = _check_url("file_url", file)
+    else:
+        files = {"file": _prepare_upload("file", file, file_name or "file")}
+    if file_name is not None:
+        _check_length("file_name", file_name, 1, FILE_NAME_LIMIT)
+        fields["file_name"] = file_name
+    if caption is not None:
+        _check_length("caption", caption, 1, TEXT_LIMIT, utf16=True)
+        fields["caption"] = caption
+    return Call("sendFile", fields, SentMessage.from_dict, idempotent=False, files=files)
 
 
 def send_chat_action(chat_id: str, action: ChatAction | str = ChatAction.TYPING) -> Call[bool]:

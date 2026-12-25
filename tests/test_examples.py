@@ -45,6 +45,26 @@ async def test_echo_async(fake: FakeZalo) -> None:
     assert [(r.method, r.text) for r in fake.sent] == [("sendChatAction", None), ("sendMessage", "hi")]
 
 
+def test_group_bot(fake: FakeZalo) -> None:
+    from examples import group_bot
+
+    fake.push_text("@Bot Helper /ping", chat_id="g1", chat_type="GROUP")
+    fake.push_text("@Bot Helper hello group", chat_id="g1", chat_type="GROUP")
+    fake.push_file(file_name="q4.pdf", file_size=4096, chat_id="g1", chat_type="GROUP")
+    fake.push_link(link_url="https://bot.zaloplatforms.com/docs/", chat_id="g1", chat_type="GROUP")
+    fake.push_text("private ignored", chat_id="u1", chat_type="PRIVATE")
+    with fake.bot() as bot:
+        while fake.updates:
+            for update in bot.get_updates():
+                group_bot.dp.feed(bot, update)
+    assert [(r.chat_id, r.text) for r in fake.sent] == [
+        ("g1", "Pong from group g1!"),
+        ("g1", "Ted said: hello group"),
+        ("g1", "Got file q4.pdf (4096 bytes)"),
+        ("g1", "Got link: https://bot.zaloplatforms.com/docs/"),
+    ]
+
+
 def test_rich_text(fake: FakeZalo) -> None:
     from examples.rich_text import order_summary
 

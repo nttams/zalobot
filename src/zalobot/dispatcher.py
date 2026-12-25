@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
 
 from zalobot import errors
-from zalobot._core import POLL_TIMEOUT
+from zalobot._core import POLL_TIMEOUT, FileInput
 from zalobot.client import AsyncBot, Bot
 from zalobot.filters import F, Filter
 from zalobot.text import Text
@@ -52,9 +52,24 @@ class _Sender(Protocol):
     def send_long_message(
         self, chat_id: str, text: str, parse_mode: ParseMode | str | None = None
     ) -> list[SentMessage]: ...
-    def send_photo(self, chat_id: str, photo: str, caption: str | None = None) -> SentMessage: ...
+    def send_photo(self, chat_id: str, photo: str | FileInput, caption: str | None = None) -> SentMessage: ...
     def send_sticker(self, chat_id: str, sticker: str) -> SentMessage: ...
-    def send_voice(self, chat_id: str, voice_url: str) -> SentMessage: ...
+    def send_voice(
+        self,
+        chat_id: str,
+        voice_url: str | FileInput | None = None,
+        *,
+        voice: FileInput | None = None,
+    ) -> SentMessage: ...
+    def send_file(
+        self,
+        chat_id: str,
+        file: str | FileInput | None = None,
+        *,
+        file_url: str | None = None,
+        file_name: str | None = None,
+        caption: str | None = None,
+    ) -> SentMessage: ...
     def send_chat_action(self, chat_id: str, action: ChatAction | str = ChatAction.TYPING) -> bool: ...
 
 
@@ -73,6 +88,14 @@ class _BaseContext:
         return self.message.chat.id
 
     @property
+    def is_private(self) -> bool:
+        return self.message.chat.is_private
+
+    @property
+    def is_group(self) -> bool:
+        return self.message.chat.is_group
+
+    @property
     def user_id(self) -> str:
         return self.message.from_user.id
 
@@ -88,6 +111,9 @@ class _BaseContext:
     def args(self) -> str:
         return self.update.args
 
+    def strip_mention(self, bot_name: str) -> str | None:
+        return self.update.strip_mention(bot_name)
+
 
 class Context(_BaseContext):
     """What a plain-function handler gets: the update plus blocking reply helpers for its chat."""
@@ -102,14 +128,24 @@ class Context(_BaseContext):
     def reply_long(self, text: str, parse_mode: ParseMode | str | None = None) -> list[SentMessage]:
         return self.bot.send_long_message(self.chat_id, text, parse_mode)
 
-    def reply_photo(self, photo: str, caption: str | None = None) -> SentMessage:
+    def reply_photo(self, photo: str | FileInput, caption: str | None = None) -> SentMessage:
         return self.bot.send_photo(self.chat_id, photo, caption)
 
     def reply_sticker(self, sticker: str) -> SentMessage:
         return self.bot.send_sticker(self.chat_id, sticker)
 
-    def reply_voice(self, voice_url: str) -> SentMessage:
-        return self.bot.send_voice(self.chat_id, voice_url)
+    def reply_voice(self, voice_url: str | FileInput | None = None, *, voice: FileInput | None = None) -> SentMessage:
+        return self.bot.send_voice(self.chat_id, voice_url, voice=voice)
+
+    def reply_file(
+        self,
+        file: str | FileInput | None = None,
+        *,
+        file_url: str | None = None,
+        file_name: str | None = None,
+        caption: str | None = None,
+    ) -> SentMessage:
+        return self.bot.send_file(self.chat_id, file, file_url=file_url, file_name=file_name, caption=caption)
 
     def typing(self) -> bool:
         return self.bot.send_chat_action(self.chat_id, ChatAction.TYPING)
@@ -128,14 +164,26 @@ class AsyncContext(_BaseContext):
     async def reply_long(self, text: str, parse_mode: ParseMode | str | None = None) -> list[SentMessage]:
         return await self.bot.send_long_message(self.chat_id, text, parse_mode)
 
-    async def reply_photo(self, photo: str, caption: str | None = None) -> SentMessage:
+    async def reply_photo(self, photo: str | FileInput, caption: str | None = None) -> SentMessage:
         return await self.bot.send_photo(self.chat_id, photo, caption)
 
     async def reply_sticker(self, sticker: str) -> SentMessage:
         return await self.bot.send_sticker(self.chat_id, sticker)
 
-    async def reply_voice(self, voice_url: str) -> SentMessage:
-        return await self.bot.send_voice(self.chat_id, voice_url)
+    async def reply_voice(
+        self, voice_url: str | FileInput | None = None, *, voice: FileInput | None = None
+    ) -> SentMessage:
+        return await self.bot.send_voice(self.chat_id, voice_url, voice=voice)
+
+    async def reply_file(
+        self,
+        file: str | FileInput | None = None,
+        *,
+        file_url: str | None = None,
+        file_name: str | None = None,
+        caption: str | None = None,
+    ) -> SentMessage:
+        return await self.bot.send_file(self.chat_id, file, file_url=file_url, file_name=file_name, caption=caption)
 
     async def typing(self) -> bool:
         return await self.bot.send_chat_action(self.chat_id, ChatAction.TYPING)
@@ -170,7 +218,7 @@ class _ThreadBridge:
         result: list[SentMessage] = self._run(self._bot.send_long_message(chat_id, text, parse_mode))
         return result
 
-    def send_photo(self, chat_id: str, photo: str, caption: str | None = None) -> SentMessage:
+    def send_photo(self, chat_id: str, photo: str | FileInput, caption: str | None = None) -> SentMessage:
         result: SentMessage = self._run(self._bot.send_photo(chat_id, photo, caption))
         return result
 
@@ -178,8 +226,28 @@ class _ThreadBridge:
         result: SentMessage = self._run(self._bot.send_sticker(chat_id, sticker))
         return result
 
-    def send_voice(self, chat_id: str, voice_url: str) -> SentMessage:
-        result: SentMessage = self._run(self._bot.send_voice(chat_id, voice_url))
+    def send_voice(
+        self,
+        chat_id: str,
+        voice_url: str | FileInput | None = None,
+        *,
+        voice: FileInput | None = None,
+    ) -> SentMessage:
+        result: SentMessage = self._run(self._bot.send_voice(chat_id, voice_url, voice=voice))
+        return result
+
+    def send_file(
+        self,
+        chat_id: str,
+        file: str | FileInput | None = None,
+        *,
+        file_url: str | None = None,
+        file_name: str | None = None,
+        caption: str | None = None,
+    ) -> SentMessage:
+        result: SentMessage = self._run(
+            self._bot.send_file(chat_id, file, file_url=file_url, file_name=file_name, caption=caption)
+        )
         return result
 
     def send_chat_action(self, chat_id: str, action: ChatAction | str = ChatAction.TYPING) -> bool:

@@ -73,6 +73,20 @@ def _chat(*chat_ids: str) -> Filter:
     return Filter(lambda u: u.message is not None and u.message.chat.id in ids, "chat")
 
 
+def _mentioned(bot_name: str) -> Filter:
+    clean = bot_name.strip().lstrip("@").strip()
+    if not clean:
+        raise ValueError("bot_name is required")
+    pattern = re.compile(rf"(?:^|\s)@{re.escape(clean)}(?=$|[\s,:.!?])", re.IGNORECASE)
+
+    def test(u: Update) -> bool:
+        m = u.message
+        value = m.text if m and m.text is not None else (m.caption if m else None)
+        return value is not None and pattern.search(value) is not None
+
+    return Filter(test, f"mentioned({clean!r})")
+
+
 class F:
     """Ready-made filters."""
 
@@ -81,10 +95,13 @@ class F:
     photo = _event(EventName.IMAGE)
     sticker = _event(EventName.STICKER)
     voice = _event(EventName.VOICE)
+    file = _event(EventName.FILE)
+    link = _event(EventName.LINK)
     unsupported = _event(EventName.UNSUPPORTED)
     private = _chat_type(ChatType.PRIVATE)
     group = _chat_type(ChatType.GROUP)
     command = staticmethod(_command)
     regex = staticmethod(_regex)
+    mentioned = staticmethod(_mentioned)
     from_user = staticmethod(_from_user)
     chat = staticmethod(_chat)

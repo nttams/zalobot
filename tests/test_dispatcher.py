@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zalobot import AsyncBot, AsyncContext, Bot, Context, Dispatcher, F, Router, Text, Update, errors
+from zalobot import AsyncBot, AsyncContext, Bot, Context, Dispatcher, F, Router, Text, Update, errors, strip_mention
 from zalobot.dispatcher import WebhookActiveError
 from zalobot.testing import FakeZalo
 
@@ -29,10 +29,17 @@ def test_filters(fake: FakeZalo) -> None:
     photo = _update(fake, fake.push_photo(caption="hóa đơn 120k"))
     sticker = _update(fake, fake.push_sticker())
     voice = _update(fake, fake.push_voice())
+    file_msg = _update(fake, fake.push_file())
+    link_msg = _update(fake, fake.push_link(caption="@Bot MyShop check link", chat_id="g1", chat_type="GROUP"))
     unsupported = _update(fake, fake.push_unsupported())
     assert F.text(text) and not F.text(photo)
-    assert F.photo(photo) and F.sticker(sticker) and F.voice(voice) and F.unsupported(unsupported)
+    assert F.photo(photo) and F.sticker(sticker) and F.voice(voice) and F.file(file_msg) and F.link(link_msg)
+    assert F.unsupported(unsupported)
     assert F.private(text) and not F.private(group) and F.group(group)
+    assert F.mentioned("bot")(group) and not F.mentioned("bot2")(group)
+    assert F.mentioned("@Bot MyShop")(link_msg) and not F.mentioned("Bot MyShop")(text)
+    with pytest.raises(ValueError, match="bot_name"):
+        F.mentioned("  @  ")
     assert F.command("add")(text) and F.command("/ADD")(text) and not F.command("start")(text)
     assert F.command()(text) and not F.command()(group)
     assert F.regex(r"\d+k")(text) and F.regex(r"\d+k")(photo) and not F.regex(r"\d+k")(sticker)
@@ -57,6 +64,16 @@ def test_update_command_parsing(fake: FakeZalo) -> None:
 # --- routing (blocking) --------------------------------------------------------------------------------------
 
 
+def test_strip_mention(fake: FakeZalo) -> None:
+    assert strip_mention("@Bot MyShop /add 50k", "Bot MyShop") == "/add 50k"
+    assert strip_mention("  @bot myshop: hello", "@Bot MyShop") == "hello"
+    assert strip_mention("@Bot2 hello", "Bot") == "@Bot2 hello"
+    assert strip_mention("plain text", "") == "plain text"
+    group = _update(fake, fake.push_text("@Bot Helper hi", chat_id="g1", chat_type="GROUP"))
+    assert group.strip_mention("Bot Helper") == "hi"
+    assert _update(fake, fake.push_photo()).strip_mention("Bot Helper") is None
+
+
 def test_first_match_wins_and_reply_helpers(fake: FakeZalo) -> None:
     dp = Dispatcher()
     seen: list[str] = []
@@ -69,6 +86,7 @@ def test_first_match_wins_and_reply_helpers(fake: FakeZalo) -> None:
         ctx.reply_photo("https://e.com/a.jpg", caption="menu")
         ctx.reply_sticker("abc")
         ctx.reply_voice("https://e.com/v.aac")
+        ctx.reply_file("https://e.com/report.pdf", caption="doc")
         ctx.reply_long("x\n" * 1500)
 
     @dp.message(F.text)
@@ -90,6 +108,7 @@ def test_first_match_wins_and_reply_helpers(fake: FakeZalo) -> None:
         "sendPhoto",
         "sendSticker",
         "sendVoice",
+        "sendFile",
         "sendMessage",
         "sendMessage",
     ]
@@ -102,11 +121,35 @@ def test_context_fields(fake: FakeZalo) -> None:
 
     @dp.command("add")
     def add(ctx: Context) -> None:
-        got.update(chat=ctx.chat_id, user=ctx.user_id, cmd=ctx.command, args=ctx.args, text=ctx.text)
+        got.update(
+            chat=ctx.chat_id,
+            user=ctx.user_id,
+            cmd=ctx.command,
+            args=ctx.args,
+            text=ctx.text,
+            private=ctx.is_private,
+            group=ctx.is_group,
+        )
+
+    @dp.message(F.group)
+    def grp(ctx: Context) -> None:
+        got["stripped"] = ctx.strip_mention("Bot Helper")
+        got["grp_is_group"] = ctx.is_group
 
     with fake.bot() as bot:
         dp.feed(bot, _update(fake, fake.push_text("/add 50k", chat_id="c9", user_id="u9")))
-    assert got == {"chat": "c9", "user": "u9", "cmd": "add", "args": "50k", "text": "/add 50k"}
+        dp.feed(bot, _update(fake, fake.push_text("@Bot Helper hi", chat_id="g9", chat_type="GROUP")))
+    assert got == {
+        "chat": "c9",
+        "user": "u9",
+        "cmd": "add",
+        "args": "50k",
+        "text": "/add 50k",
+        "private": True,
+        "group": False,
+        "stripped": "hi",
+        "grp_is_group": True,
+    }
     with pytest.raises(AttributeError):
         _ = Context(Update.from_dict({"event_name": "x"}), Bot(TOKEN)).message
 
@@ -185,6 +228,7 @@ async def test_async_and_plain_handlers_under_asyncbot(fake: FakeZalo) -> None:
         await ctx.reply_photo("https://e.com/p.jpg")
         await ctx.reply_sticker("s")
         await ctx.reply_voice("https://e.com/v.aac")
+        await ctx.reply_file("https://e.com/f.pdf")
         await ctx.reply_long("y\n" * 1500)
 
     @dp.command("p")
@@ -195,6 +239,7 @@ async def test_async_and_plain_handlers_under_asyncbot(fake: FakeZalo) -> None:
         ctx.reply_photo("https://e.com/p.jpg")
         ctx.reply_sticker("s")
         ctx.reply_voice("https://e.com/v.aac")
+        ctx.reply_file(("a.txt", b"hi"))
         ctx.typing()
 
     async with fake.async_bot() as bot:

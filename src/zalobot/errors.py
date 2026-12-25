@@ -1,7 +1,7 @@
 """Errors raised for a Zalo Bot API answer of ``{"ok": false, "error_code": N, "description": "..."}``.
 
-Codes from the official error table (https://bot.zaloplatforms.com/docs/error-code/), plus 410, which the real API
-uses for an unknown chat. The real API answers errors with HTTP 200 and the code in the body.
+Codes from the official error table (https://bot.zaloplatforms.com/docs/error-code/). The real API answers errors
+with HTTP 200 and the code in the body.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ class ZaloError(Exception):
 
 
 class BadRequest(ZaloError):
-    """400: wrong path, unknown method or invalid fields."""
+    """400: a required parameter is missing or a parameter is invalid."""
 
 
 class Unauthorized(ZaloError):
@@ -31,7 +31,7 @@ class Forbidden(ZaloError):
 
 
 class NotFound(ZaloError):
-    """404: the request points at nothing."""
+    """404: malformed path or invalid API name."""
 
 
 class TimedOut(ZaloError):
@@ -39,12 +39,51 @@ class TimedOut(ZaloError):
 
 
 class InvalidChat(ZaloError):
-    """410 "The chat_id is invaild": no chat with that id for this bot. Not in Zalo's error table; seen from the
-    real API."""
+    """410: ``chat_id`` is invalid (no chat with that id for this bot)."""
+
+
+class ChatNotAllowed(ZaloError):
+    """422: the bot is not permitted to send messages to this ``chat_id``."""
+
+
+class ProhibitedContent(ZaloError):
+    """423: the message content contains sensitive or prohibited language."""
+
+
+class InvalidPhoto(ZaloError):
+    """424: the image is invalid (``sendPhoto``)."""
+
+
+class InvalidSticker(ZaloError):
+    """425: the sticker is invalid (``sendSticker``)."""
+
+
+class TestWebhookLimitExceeded(ZaloError):
+    """426: daily ``testWebhook`` call limit reached."""
+
+
+class InvalidVoice(ZaloError):
+    """428: the voice file is invalid (``sendVoice``)."""
 
 
 class QuotaExceeded(ZaloError):
-    """429: the bot went over its API quota. Wait before calling again."""
+    """429: the bot's monthly message quota has been reached. Wait before calling again."""
+
+
+class InvalidFileUrl(ZaloError):
+    """431: invalid ``file_url`` (``sendFile``)."""
+
+
+class UnsupportedFileFormat(ZaloError):
+    """432: the file format is not supported (``sendFile``)."""
+
+
+class FileTooLarge(ZaloError):
+    """433: the file exceeds the allowed size (``sendFile``)."""
+
+
+class ServiceUnavailable(ZaloError):
+    """503: the system is under maintenance, try again later."""
 
 
 class NetworkError(ZaloError):
@@ -66,7 +105,17 @@ _BY_CODE: dict[int, type[ZaloError]] = {
     404: NotFound,
     408: TimedOut,
     410: InvalidChat,
+    422: ChatNotAllowed,
+    423: ProhibitedContent,
+    424: InvalidPhoto,
+    425: InvalidSticker,
+    426: TestWebhookLimitExceeded,
+    428: InvalidVoice,
     429: QuotaExceeded,
+    431: InvalidFileUrl,
+    432: UnsupportedFileFormat,
+    433: FileTooLarge,
+    503: ServiceUnavailable,
 }
 
 

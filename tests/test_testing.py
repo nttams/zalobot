@@ -17,6 +17,8 @@ def test_push_shapes_match_docs(fake: FakeZalo) -> None:
     photo = fake.push_photo(caption="Ảnh sản phẩm")
     sticker = fake.push_sticker()
     voice = fake.push_voice()
+    file_msg = fake.push_file()
+    link_msg = fake.push_link(caption="@Bot hi", chat_id="g1", chat_type="GROUP")
     unsupported = fake.push_unsupported()
     assert text["event_name"] == "message.text.received"
     assert text["message"]["chat"] == {"id": "g1", "chat_type": "GROUP"}
@@ -25,6 +27,8 @@ def test_push_shapes_match_docs(fake: FakeZalo) -> None:
     assert photo["message"]["message_type"] == "CHAT_PHOTO" and photo["message"]["caption"] == "Ảnh sản phẩm"
     assert sticker["message"]["sticker"] and sticker["message"]["url"]
     assert voice["message"]["voice_url"].endswith(".aac")
+    assert file_msg["event_name"] == "message.file.received" and file_msg["message"]["file_name"] == "report.pdf"
+    assert link_msg["event_name"] == "message.link.received" and link_msg["message"]["link_url"].startswith("https://")
     assert unsupported["event_name"] == "message.unsupported.received"
     assert "message_type" not in unsupported["message"]
     assert "caption" not in fake.push_photo()["message"]
@@ -61,8 +65,28 @@ def test_fake_rejects_what_the_api_rejects(fake: FakeZalo) -> None:
         (client.post(f"{base}/sendMessage", json={"text": "x"}), 400),
         (client.post(f"{base}/sendMessage", json={"chat_id": "c", "text": ""}), 400),
         (client.post(f"{base}/sendPhoto", json={"chat_id": "c"}), 400),
+        (
+            client.post(
+                f"{base}/sendPhoto",
+                data={"chat_id": "c", "photo": "https://e.com/a.jpg"},
+                files={"photo": ("a.jpg", b"x", "image/jpeg")},
+            ),
+            400,
+        ),
         (client.post(f"{base}/sendSticker", json={"chat_id": "c"}), 400),
-        (client.post(f"{base}/sendVoice", json={"chat_id": "c", "voice_url": "x.mp3"}), 400),
+        (client.post(f"{base}/sendVoice", json={"chat_id": "c"}), 400),
+        (client.post(f"{base}/sendVoice", json={"chat_id": "c", "voice_url": "x.mp3"}), 428),
+        (
+            client.post(f"{base}/sendVoice", data={"chat_id": "c"}, files={"voice": ("x.mp3", b"abc", "audio/mpeg")}),
+            428,
+        ),
+        (client.post(f"{base}/sendFile", json={"chat_id": "c"}), 400),
+        (
+            client.post(
+                f"{base}/sendMessage", data={"chat_id": "c", "text": "x"}, files={"file": ("a.txt", b"x", "text/plain")}
+            ),
+            400,
+        ),
         (client.post(f"{base}/sendChatAction", json={"chat_id": "c", "action": "dance"}), 400),
         (client.post(f"{base}/setWebhook", json={"url": "http://x", "secret_token": "12345678"}), 400),
     ]

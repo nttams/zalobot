@@ -3,8 +3,8 @@
 A typed Python library for the [Zalo Bot Platform](https://bot.zaloplatforms.com/docs/) with blocking and asyncio
 clients, handlers, long polling and webhooks.
 
-- **The whole Bot API**: all 11 methods, including `sendVoice`, `testWebhook` and the webhook check `setWebhook`
-  now returns.
+- **The whole Bot API**: all 12 methods, including `sendFile`, multipart file uploads (`sendPhoto`, `sendVoice`,
+  `sendFile`), group chats, `testWebhook` and the webhook check `setWebhook` returns.
 - **Typed**: every answer is a dataclass, and the package ships `py.typed` (it passes `mypy --strict`).
 - **Blocking or asyncio**: `Bot` and `AsyncBot` have the same methods.
 - **Rich text that lines up**: `Text` builds Zalo's `text_styles`. Their offsets are counted in UTF-16 units, so
@@ -54,29 +54,42 @@ from zalobot import Context, Dispatcher, F
 
 dp = Dispatcher()
 
-@dp.command("add")                       # "/add 50k coffee" (any case)
+
+@dp.command("add")  # "/add 50k coffee" (any case)
 def add(ctx: Context) -> None:
     ctx.reply_text(f"Added: {ctx.args}")  # "50k coffee"
+
 
 @dp.message(F.photo & F.private)
 def photo(ctx: Context) -> None:
     ctx.reply_text(f"Got your photo: {ctx.message.photo_url}")
 
+
 @dp.fallback
 def other(ctx: Context) -> None:
     ctx.reply_sticker("bfe458bf64fa8da4d4eb")
+
 
 @dp.error
 def on_error(ctx: Context, exc: Exception) -> None:
     ctx.reply_text("Sorry, something went wrong.")
 ```
 
-Filters: `F.text`, `F.photo`, `F.sticker`, `F.voice`, `F.unsupported`, `F.private`, `F.group`,
-`F.command(...)`, `F.regex(...)`, `F.from_user(...)` and `F.chat(...)`. Combine them with `&`, `|` and `~`. The first
-matching handler wins. A `Router` groups handlers, and `dp.include(router)` adds the group to the dispatcher.
+Filters: `F.text`, `F.photo`, `F.sticker`, `F.voice`, `F.file`, `F.link`, `F.unsupported`, `F.private`, `F.group`,
+`F.command(...)`, `F.regex(...)`, `F.mentioned(...)`, `F.from_user(...)` and `F.chat(...)`. Combine them with `&`,
+`|` and `~`. The first matching handler wins. A `Router` groups handlers, and `dp.include(router)` adds the group
+to the dispatcher.
 
 Replies: `ctx.reply_text`, `ctx.reply_long` (splits text over 2,000 characters at line breaks), `ctx.reply_photo`,
-`ctx.reply_sticker`, `ctx.reply_voice` and `ctx.typing()`.
+`ctx.reply_sticker`, `ctx.reply_voice`, `ctx.reply_file` and `ctx.typing()`. `send_photo`, `send_voice` and
+`send_file` accept either a public HTTPS URL or a local upload (`Path`, `bytes`, binary file or `(filename, data)`).
+
+## Group chats
+
+To add a bot to a group, share its invite link from the **Zalo Bot Creator** mini app ("Mời Bot vào nhóm") and have
+the group owner confirm. Inside a group, Zalo delivers messages that `@mention` the bot or reply directly to one of
+the bot's messages; `ctx.chat_id` is the group id for replying back. `send_message`, `send_photo`, `send_sticker`,
+`send_voice` and `send_file` all work in groups. See `examples/group_bot.py` and `ctx.strip_mention(bot_name)`.
 
 ## asyncio
 
@@ -85,12 +98,14 @@ from zalobot import AsyncBot, AsyncContext, Dispatcher, F
 
 dp = Dispatcher()
 
+
 @dp.message(F.text)
 async def echo(ctx: AsyncContext) -> None:
     await ctx.typing()
     await ctx.reply_text(ctx.text)
 
-dp.run(AsyncBot(token))             # or: await dp.start_polling(bot)
+
+dp.run(AsyncBot(token))  # or: await dp.start_polling(bot)
 ```
 
 With an `AsyncBot`, plain `def` handlers still work: they run in a worker thread, and their replies go through
@@ -118,6 +133,7 @@ from zalobot import AsyncBot, AsyncWebhookHandler
 handler = AsyncWebhookHandler(dp, AsyncBot(token), secret="a-long-random-secret")
 app = FastAPI()
 
+
 @app.post("/zalo/webhook")
 async def webhook(request: Request) -> Response:
     status, body = await handler.handle(request.headers, await request.body())
@@ -133,9 +149,15 @@ as `outcome="webhook.http.403"` with a hint about what to fix.
 ```python
 from zalobot import Color, Size, Text
 
-msg = (Text().size(Size.LARGE, "Đơn hàng #1024").plain("\n")
-       .bullets(["Cà phê sữa đá: 29,000đ", "Bánh mì: 25,000đ"])
-       .bold("Tổng: ").plain("54,000đ ").color(Color.GREEN, "✅ đã thanh toán"))
+msg = (
+    Text()
+    .size(Size.LARGE, "Đơn hàng #1024")
+    .plain("\n")
+    .bullets(["Cà phê sữa đá: 29,000đ", "Bánh mì: 25,000đ"])
+    .bold("Tổng: ")
+    .plain("54,000đ ")
+    .color(Color.GREEN, "✅ đã thanh toán")
+)
 bot.send_message(chat_id, msg)
 ```
 
@@ -153,31 +175,43 @@ Each documented error code has its own exception, all subclasses of `zalobot.Zal
 | 403 | `Forbidden` |
 | 404 | `NotFound` |
 | 408 | `TimedOut` |
-| 410 | `InvalidChat` (no such chat for this bot; not in Zalo's table) |
+| 410 | `InvalidChat` (no such chat for this bot) |
+| 422 | `ChatNotAllowed` (bot not permitted to message this chat) |
+| 423 | `ProhibitedContent` (sensitive or prohibited text) |
+| 424 | `InvalidPhoto` (`sendPhoto`) |
+| 425 | `InvalidSticker` (`sendSticker`) |
+| 426 | `TestWebhookLimitExceeded` (daily `testWebhook` limit reached) |
+| 428 | `InvalidVoice` (`sendVoice`) |
 | 429 | `QuotaExceeded` |
+| 431 | `InvalidFileUrl` (`sendFile`) |
+| 432 | `UnsupportedFileFormat` (`sendFile`) |
+| 433 | `FileTooLarge` (`sendFile`) |
+| 503 | `ServiceUnavailable` (system under maintenance) |
 | network failure | `NetworkError` |
 
 The real API answers errors with HTTP 200 and the code in the body; zalobot reads the body either way.
 
-Retries are off by default. Turn them on with `Bot(token, retry=RetryPolicy(attempts=3))`: quota errors and
-network errors are retried with doubling waits, while 401 never is. A send (`send_message`, `send_photo` ...) is
-retried after a network error only if the request never left (connection refused or timed out): after a read
-timeout Zalo may already have delivered it, and a retry would send it twice. Inputs that break the documented limits raise
-`ValueError` before any request is sent: text over 2,000 characters (counted like Zalo's server, where most emoji
-take 2), a secret shorter than 8, or a voice file that isn't `.aac`.
+Retries are off by default. Turn them on with `Bot(token, retry=RetryPolicy(attempts=3))`: quota (429), maintenance
+(503) and network errors are retried with doubling waits, while 401 never is. A send (`send_message`, `send_photo`,
+`send_file` ...) is retried after a network error only if the request never left (connection refused or timed out):
+after a read timeout Zalo may already have delivered it, and a retry would send it twice. Inputs that break the
+documented limits raise `ValueError` before any request is sent: text over 2,000 characters (counted like Zalo's
+server, where most emoji take 2), a secret shorter than 8, a `file_name` over 255 characters, or a voice file that
+isn't `.aac`.
 
 ## Testing your bot
 
 ```python
 from zalobot.testing import FakeZalo
 
+
 def test_echo():
     fake = FakeZalo()
-    fake.push_text("hello")                      # a user writes to the bot
+    fake.push_text("hello")  # a user writes to the bot
     with fake.bot() as bot:
         for update in bot.get_updates():
             dp.feed(bot, update)
-    assert fake.sent[0].text == "hello"          # what the bot sent back
+    assert fake.sent[0].text == "hello"  # what the bot sent back
 ```
 
 `FakeZalo` answers with the shapes from the official docs. It can fail on demand (`fake.fail(429)`), and it can

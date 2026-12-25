@@ -5,6 +5,29 @@ and versions follow [Semantic Versioning](https://semver.org/). Before 1.0 a min
 
 ## [Unreleased]
 
+### Added
+
+- `Bot.send_file` and `AsyncBot.send_file` (plus `Context.reply_file` and `AsyncContext.reply_file`) for Zalo's
+  `sendFile` API (URL or `multipart/form-data` upload, with optional `file_name` and `caption`), and
+  `SentMessage.message_type`, `file_name`, `file_size`, `caption`.
+- `multipart/form-data` uploads (`Path`, `bytes`, binary file or `(filename, data[, content_type])` tuple, exported
+  as `FileInput`) for `send_photo`, `send_voice` and `send_file`.
+- Group chat helpers and docs: `Context.is_group`, `Context.is_private`, `F.mentioned(bot_name)`,
+  `strip_mention` / `Update.strip_mention` / `Context.strip_mention`, and `examples/group_bot.py`.
+- Incoming file and link events: `EventName.FILE` (`message.file.received`), `EventName.LINK`
+  (`message.link.received`), filters `F.file` and `F.link`, `Message` fields `file_url`, `file_name`, `file_size`,
+  `link_url`, `title`, `description`, `thumbnail_url`, and `FakeZalo.push_file` / `FakeZalo.push_link`.
+- Documented error classes for the full Zalo error table: `ChatNotAllowed` (422), `ProhibitedContent` (423),
+  `InvalidPhoto` (424), `InvalidSticker` (425), `TestWebhookLimitExceeded` (426), `InvalidVoice` (428),
+  `InvalidFileUrl` (431), `UnsupportedFileFormat` (432), `FileTooLarge` (433), and `ServiceUnavailable` (503,
+  retried by `RetryPolicy`).
+- `FakeZalo` multipart upload handling and `SentRecord.files`.
+
+### Changed
+
+- `send_voice` docs and comments updated: Zalo now supports voice messages in both 1-to-1 chats and groups.
+- `Message.sticker_url` reads both the documented `sticker_url` field and legacy `url` payloads.
+
 ## [0.1.0] - 2026-11-08
 
 ### Added
